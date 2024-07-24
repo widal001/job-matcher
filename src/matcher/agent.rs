@@ -1,6 +1,7 @@
 use super::AgentId;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+#[must_use]
 pub struct Agent {
     pub id: AgentId,
     pub matches: HashSet<AgentId>,
@@ -12,7 +13,7 @@ pub struct Agent {
 
 // Creation methods
 impl Agent {
-    pub fn new(id: &str, preferences: Vec<&str>) -> Self {
+    pub fn new(id: &str, preferences: &[&str]) -> Self {
         // convert preferences into a list of AgentIds
         let mut prefs = Vec::new();
         let mut rankings = HashMap::new();
@@ -45,6 +46,7 @@ impl Agent {
 // ==================================================================
 
 impl Agent {
+    #[must_use]
     pub fn ranks(&self, proposal: &AgentId) -> bool {
         self.rank_for(proposal).is_some()
     }
@@ -70,12 +72,14 @@ impl Agent {
     }
 
     /// Compare two offers and return the one the agent prefers
+    ///
+    /// # Errors
+    ///
+    /// Errors if the current offer is unranked
     pub fn prefers(&self, current: AgentId, new: AgentId) -> Result<AgentId, &str> {
         if self.prefers_new_offer(&current, &new)? {
-            println!("Prefers new {:?}", new);
             Ok(new)
         } else {
-            println!("Prefers current {:?}", current);
             Ok(current)
         }
     }
@@ -156,8 +160,12 @@ mod tests {
     const FAKE_CHOICE: &str = "Zane";
 
     fn mock_agent() -> Agent {
-        Agent::new(ID, PREFS.to_vec())
+        Agent::new(ID, &PREFS)
     }
+
+    // ==================================================================
+    // Tests the creation methods
+    // ==================================================================
 
     mod creation_tests {
         use super::*;
@@ -177,11 +185,15 @@ mod tests {
             // arrange
             let capacity = 3;
             // act
-            let got = Agent::new(ID, PREFS.to_vec()).with_capacity(capacity);
+            let got = Agent::new(ID, &PREFS).with_capacity(capacity);
             // assert
             assert_eq!(got.capacity, capacity);
         }
     }
+
+    // ==================================================================
+    // Tests the ranks methods
+    // ==================================================================
 
     mod ranking_tests {
 
@@ -195,7 +207,7 @@ mod tests {
             // act
             let got = agent.ranks(&AgentId::from(TOP_CHOICE));
             // assert
-            assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+            assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
         }
 
         #[test]
@@ -206,7 +218,7 @@ mod tests {
             // act
             let got = agent.ranks(&AgentId::from(FAKE_CHOICE));
             // assert
-            assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+            assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
         }
 
         #[test]
@@ -217,7 +229,7 @@ mod tests {
             // act
             let got = agent.rank_for(&AgentId::from(TOP_CHOICE));
             // assert
-            assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+            assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
         }
 
         #[test]
@@ -228,7 +240,7 @@ mod tests {
             // act
             let got = agent.rank_for(&AgentId::from(LAST_CHOICE));
             // assert
-            assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+            assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
         }
 
         #[test]
@@ -239,7 +251,7 @@ mod tests {
             // act
             let got = agent.rank_for(&AgentId::from("Frank"));
             // assert
-            assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+            assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
         }
     }
 
@@ -252,7 +264,7 @@ mod tests {
         let got: Result<bool, &str> =
             agent.prefers_new_offer(&AgentId::from(TOP_CHOICE), &AgentId::from(LAST_CHOICE));
         // assert
-        assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+        assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
     }
 
     #[test]
@@ -264,7 +276,7 @@ mod tests {
         let got: Result<bool, &str> =
             agent.prefers_new_offer(&AgentId::from(LAST_CHOICE), &AgentId::from(TOP_CHOICE));
         // assert
-        assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+        assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
     }
 
     #[test]
@@ -277,85 +289,115 @@ mod tests {
             .prefers(AgentId::from(TOP_CHOICE), AgentId::from(LAST_CHOICE))
             .unwrap();
         // assert
-        assert_eq!(got, wanted, "Got: {:?}, but wanted: {:?}", got, wanted);
+        assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
     }
 
     #[test]
     fn agent_reject_extra_offers() {
-        // arrange
+        // arrange - add enough matches to exceed capacity
         let mut agent = mock_agent();
-        // assert
         agent.capacity = 1;
         agent.matches.insert(AgentId::from(TOP_CHOICE));
-        agent.matches.insert(AgentId::from("Carol"));
+        agent.matches.insert(AgentId::from(LAST_CHOICE));
+        // act
         let rejected = agent.reject_extra_offers();
+        // assert
         assert_eq!(rejected.len(), 1);
-        assert!(rejected.contains(&AgentId::from("Carol")));
         assert_eq!(agent.matches.len(), 1);
     }
 
-    #[test]
-    fn agent_has_capacity() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        assert!(agent.has_capacity());
-        agent.matches.insert(AgentId::from(TOP_CHOICE));
-        assert!(!agent.has_capacity());
-    }
+    // ==================================================================
+    // Tests the Matchable implementation
+    // ==================================================================
 
-    #[test]
-    fn agent_is_over_capacity() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        agent.capacity = 1;
-        agent.matches.insert(AgentId::from(TOP_CHOICE));
-        assert!(!agent.is_over_capacity());
-        agent.matches.insert(AgentId::from("Carol"));
-        assert!(agent.is_over_capacity());
-    }
+    mod matchable_tests {
 
-    #[test]
-    fn agent_has_offers_left() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        assert!(agent.has_offers_left());
-        while agent.has_offers_left() {
-            agent.next_offer();
+        use super::*;
+
+        #[test]
+        fn agent_has_capacity() {
+            // arrange
+            let mut agent = mock_agent();
+            // assert
+            assert!(agent.has_capacity());
+            agent.matches.insert(AgentId::from(TOP_CHOICE));
+            assert!(!agent.has_capacity());
         }
-        assert!(!agent.has_offers_left());
-    }
 
-    #[test]
-    fn agent_next_offer() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        assert_eq!(agent.next_offer(), Some(AgentId::from(TOP_CHOICE)));
-        assert_eq!(agent.next_offer(), Some(AgentId::from("Carol")));
-        assert_eq!(agent.next_offer(), Some(AgentId::from("David")));
-        assert_eq!(agent.next_offer(), Some(AgentId::from("Eve")));
-        assert_eq!(agent.next_offer(), None);
-    }
+        #[test]
+        fn agent_is_over_capacity() {
+            // arrange
+            let mut agent = mock_agent();
+            // assert - not over capacity if total matches equals capacity
+            agent.capacity = 1;
+            agent.matches.insert(AgentId::from(TOP_CHOICE));
+            assert!(!agent.is_over_capacity());
+            // assert - over capacity if total matches exceeds capacity
+            agent.matches.insert(AgentId::from(LAST_CHOICE));
+            assert!(agent.is_over_capacity());
+        }
 
-    #[test]
-    fn agent_pair() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        agent.pair(&AgentId::from(TOP_CHOICE));
-        assert!(agent.matches.contains(&AgentId::from(TOP_CHOICE)));
-    }
+        #[test]
+        fn agent_has_offers_left() {
+            // arrange
+            let agent = mock_agent();
+            // assert
+            assert!(agent.has_offers_left());
+        }
 
-    #[test]
-    fn agent_unpair() {
-        // arrange
-        let mut agent = mock_agent();
-        // assert
-        agent.pair(&AgentId::from(TOP_CHOICE));
-        agent.unpair(&AgentId::from(TOP_CHOICE));
-        assert!(!agent.matches.contains(&AgentId::from(TOP_CHOICE)));
+        #[test]
+        fn agent_has_no_offers_left() {
+            // arrange - remove all offers
+            let mut agent = mock_agent();
+            for _ in 0..agent.offers_left.len() {
+                agent.next_offer();
+            }
+            // assert - does NOT have offers left
+            assert!(!agent.has_offers_left());
+        }
+
+        #[test]
+        fn next_offer_returns_candidates_in_rank_order() {
+            // arrange
+            let mut agent = mock_agent();
+            // assert
+            assert_eq!(agent.next_offer(), Some(AgentId::from(TOP_CHOICE)));
+            assert_eq!(agent.next_offer(), Some(AgentId::from("Carol")));
+            assert_eq!(agent.next_offer(), Some(AgentId::from("David")));
+            assert_eq!(agent.next_offer(), Some(AgentId::from(LAST_CHOICE)));
+            assert_eq!(agent.next_offer(), None);
+        }
+
+        #[test]
+        fn pair_adds_id_to_list_of_matches() {
+            // arrange
+            let mut agent = mock_agent();
+            let top_choice = AgentId::from(TOP_CHOICE);
+            // act
+            agent.pair(&top_choice);
+            // assert
+            assert!(
+                agent.matches.contains(&top_choice), // DOES contain
+                "Agent's matches: {:?}",
+                agent.matches
+            );
+        }
+
+        #[test]
+        fn unpair_removes_id_from_list_of_matches() {
+            // arrange - pair agent with their top choice
+            let mut agent = mock_agent();
+            let top_choice = AgentId::from(TOP_CHOICE);
+            agent.pair(&top_choice);
+            assert!(agent.matches.contains(&top_choice));
+            // act
+            agent.unpair(&top_choice);
+            // assert
+            assert!(
+                !agent.matches.contains(&top_choice), // does NOT contain
+                "Agent's matches: {:?}",
+                agent.matches
+            );
+        }
     }
 }

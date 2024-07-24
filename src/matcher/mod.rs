@@ -12,6 +12,7 @@ pub use agent::{Agent, Matchable};
 pub struct AgentId(String);
 
 impl AgentId {
+    #[must_use]
     pub fn new(s: String) -> Self {
         AgentId(s)
     }
@@ -154,7 +155,7 @@ impl Matcher {
         }
 
         // return the list of rejected proposals
-        return Some(rejected);
+        Some(rejected)
     }
 }
 
