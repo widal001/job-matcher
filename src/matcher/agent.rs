@@ -56,8 +56,35 @@ impl Agent {
         self.rankings.get(proposal)
     }
 
+    fn max_rank(&self) -> Option<usize> {
+        self.matches
+            .iter()
+            .filter_map(|m| self.rank_for(m))
+            .max_by(|a, b| a.cmp(b))
+            .cloned()
+    }
+
+    pub fn preferred_offers(&self) -> Vec<&AgentId> {
+        if let Some(max_rank) = self.max_rank() {
+            self.preferences
+                .iter()
+                .filter(|&pref| {
+                    // Check if the preference is not in the matches and has a lower rank than max_rank
+                    !self.matches.contains(pref)
+                        && self.rank_for(pref).map_or(false, |&rank| rank < max_rank)
+                })
+                .collect()
+        } else {
+            // If there is no max rank, return all preferences that are not in matches
+            self.preferences
+                .iter()
+                .filter(|&pref| !self.matches.contains(pref))
+                .collect()
+        }
+    }
+
     /// Check if the agent prefers the new offer to an existing offer
-    fn prefers_new_offer(&self, current: &AgentId, new: &AgentId) -> Result<bool, &str> {
+    pub fn prefers_new_offer(&self, current: &AgentId, new: &AgentId) -> Result<bool, &str> {
         // Return an error if current offer wasn't ranked
         let current_rank = self
             .rank_for(current)
@@ -69,19 +96,6 @@ impl Agent {
             // new offer is preferred if its rank is *lower* than the current offer
             Some(new_rank) => new_rank < current_rank,
         })
-    }
-
-    /// Compare two offers and return the one the agent prefers
-    ///
-    /// # Errors
-    ///
-    /// Errors if the current offer is unranked
-    pub fn prefers(&self, current: AgentId, new: AgentId) -> Result<AgentId, &str> {
-        if self.prefers_new_offer(&current, &new)? {
-            Ok(new)
-        } else {
-            Ok(current)
-        }
     }
 }
 
@@ -275,19 +289,6 @@ mod tests {
         // act
         let got: Result<bool, &str> =
             agent.prefers_new_offer(&AgentId::from(LAST_CHOICE), &AgentId::from(TOP_CHOICE));
-        // assert
-        assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
-    }
-
-    #[test]
-    fn agent_prefers_top_choice_to_last_choice() {
-        // arrange
-        let agent = mock_agent();
-        let wanted = AgentId::from(TOP_CHOICE);
-        // act
-        let got = agent
-            .prefers(AgentId::from(TOP_CHOICE), AgentId::from(LAST_CHOICE))
-            .unwrap();
         // assert
         assert_eq!(got, wanted, "Got: {got:?}, but wanted: {wanted:?}");
     }
