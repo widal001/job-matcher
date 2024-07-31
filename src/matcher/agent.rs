@@ -1,13 +1,12 @@
 use super::AgentId;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 #[must_use]
 pub struct Agent {
     pub id: AgentId,
-    pub matches: HashSet<AgentId>,
-    pub preferences: Vec<AgentId>,
-    offers_left: VecDeque<AgentId>,
-    rankings: HashMap<AgentId, usize>,
+    pub matches: BTreeMap<usize, AgentId>,
+    pub preferences: HashMap<AgentId, usize>,
+    offers_to_make: VecDeque<AgentId>,
     capacity: usize,
 }
 
@@ -15,22 +14,19 @@ pub struct Agent {
 impl Agent {
     pub fn new(id: &str, preferences: &[&str]) -> Self {
         // convert preferences into a list of AgentIds
-        let mut prefs = Vec::new();
-        let mut rankings = HashMap::new();
-        let mut offers_left = VecDeque::new();
+        let mut prefs = HashMap::new();
+        let mut offers_to_make = VecDeque::new();
         for (i, pref) in preferences.iter().enumerate() {
             let pref = *pref;
-            prefs.push(AgentId::from(pref));
-            rankings.insert(AgentId::from(pref), i + 1);
-            offers_left.push_back(AgentId::from(pref));
+            prefs.insert(AgentId::from(pref), i + 1);
+            offers_to_make.push_back(AgentId::from(pref));
         }
         // instantiate the agent and return it
         Agent {
             id: AgentId::from(id),
-            matches: HashSet::new(),
+            matches: BTreeMap::new(),
             preferences: prefs,
-            offers_left,
-            rankings,
+            offers_to_make,
             capacity: 1,
         }
     }
@@ -46,41 +42,55 @@ impl Agent {
 // ==================================================================
 
 impl Agent {
+    /// Return true if the agent has ranked a given offer
     #[must_use]
-    pub fn ranks(&self, proposal: &AgentId) -> bool {
-        self.rank_for(proposal).is_some()
+    pub fn ranks(&self, offer: &AgentId) -> bool {
+        self.rank_for(offer).is_some()
     }
 
-    /// Return the agent's ranked value of a given proposal
-    fn rank_for(&self, proposal: &AgentId) -> Option<&usize> {
-        self.rankings.get(proposal)
+    /// Return the agent's ranked value of a given offer
+    fn rank_for(&self, offer: &AgentId) -> Option<&usize> {
+        self.preferences.get(offer)
     }
 
-    fn max_rank(&self) -> Option<usize> {
-        self.matches
-            .iter()
-            .filter_map(|m| self.rank_for(m))
-            .max_by(|a, b| a.cmp(b))
-            .cloned()
-    }
-
-    pub fn preferred_offers(&self) -> Vec<&AgentId> {
-        if let Some(max_rank) = self.max_rank() {
-            self.preferences
-                .iter()
-                .filter(|&pref| {
-                    // Check if the preference is not in the matches and has a lower rank than max_rank
-                    !self.matches.contains(pref)
-                        && self.rank_for(pref).map_or(false, |&rank| rank < max_rank)
-                })
-                .collect()
+    // Return true if offer is in list of matches
+    fn is_matched(&self, offer: &AgentId) -> bool {
+        if let Some(rank) = self.rank_for(offer) {
+            self.matches.contains_key(rank)
         } else {
-            // If there is no max rank, return all preferences that are not in matches
-            self.preferences
-                .iter()
-                .filter(|&pref| !self.matches.contains(pref))
-                .collect()
+            false
         }
+    }
+
+    // Return true if the new offer is preferred to *any* new offer
+    fn preferred_to_current_matches(&self, new_offer: &usize) -> bool {
+        self.matches
+            .keys()
+            .any(|current_offer| new_offer < current_offer) // lower rank is better
+    }
+
+    /// Return the list of offers that are preferred to the current matches
+    ///
+    /// One offer is preferred to another if it has a lower rank.
+    #[must_use]
+    pub fn preferred_offers(&self) -> Vec<&AgentId> {
+        // If the agent hasn't no current matches, return all preferences
+        if self.matches.is_empty() {
+            return self.preferences.keys().collect();
+        }
+
+        // Otherwise filter the list of preferences to return unmatched offers
+        // that are preferred to at least one current match
+        self.preferences
+            .iter()
+            .filter_map(|(offer, rank)| {
+                if !self.is_matched(offer) && self.preferred_to_current_matches(rank) {
+                    Some(offer)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Check if the agent prefers the new offer to an existing offer
@@ -135,33 +145,55 @@ impl Matchable<AgentId> for Agent {
 
     /// Check if an agent still has offers left to make
     fn has_offers_left(&self) -> bool {
-        !self.offers_left.is_empty()
+        !self.offers_to_make.is_empty()
     }
 
     /// Get the next offer the agent wants to make
     fn next_offer(&mut self) -> Option<AgentId> {
-        self.offers_left.pop_front()
+        self.offers_to_make.pop_front()
     }
 
     fn pair(&mut self, other: &AgentId) {
-        self.matches.insert(other.clone());
+        if let Some(rank) = self.rank_for(&other) {
+            self.matches.insert(*rank, other.clone());
+        }
     }
 
     fn unpair(&mut self, other: &AgentId) {
-        self.matches.remove(other);
+        if let Some(rank) = self.rank_for(&other).copied() {
+            self.matches.remove(&rank);
+        }
     }
 
     fn reject_extra_offers(&mut self) -> Vec<AgentId> {
-        let mut rejected = Vec::new();
-        let excess_offers = self.matches.len() - self.capacity;
-        for _ in 0..excess_offers {
-            let to_remove = self.matches.iter().next().unwrap().clone();
-            self.matches.take(&to_remove);
-            rejected.push(to_remove);
-        }
-        rejected
+        // Calculate the number of extra offers to reject
+        // casting result to 0 if agent still has capacity
+        let excess = self.matches.len().saturating_sub(self.capacity);
+
+        print!("Excess count: {excess}");
+
+        // Collect the the extra offers to reject
+        let offers_to_reject: Vec<usize> = self
+            .matches
+            .keys()
+            .rev() // Iterate from highest to lowest key
+            .take(excess) // Take the required number of highest keys
+            .copied() // Clone the keys
+            .collect();
+
+        println!("{:?}", offers_to_reject);
+
+        // Reject the offers and return them
+        offers_to_reject
+            .iter()
+            .filter_map(|key| self.matches.remove(&key))
+            .collect()
     }
 }
+
+// ==================================================================
+// Tests
+// ==================================================================
 
 #[cfg(test)]
 mod tests {
@@ -298,13 +330,16 @@ mod tests {
         // arrange - add enough matches to exceed capacity
         let mut agent = mock_agent();
         agent.capacity = 1;
-        agent.matches.insert(AgentId::from(TOP_CHOICE));
-        agent.matches.insert(AgentId::from(LAST_CHOICE));
+        agent.pair(&AgentId::from(TOP_CHOICE));
+        agent.pair(&AgentId::from(LAST_CHOICE));
+        println!("Matches before: {:?}", agent.matches);
         // act
         let rejected = agent.reject_extra_offers();
+        println!("Rejected: {rejected:?}");
+        println!("Matches after: {:?}", agent.matches);
         // assert
-        assert_eq!(rejected.len(), 1);
-        assert_eq!(agent.matches.len(), 1);
+        assert_eq!(rejected.len(), 1, "Wrong number of offers were rejected");
+        assert_eq!(agent.matches.len(), 1, "Wrong number of matches left");
     }
 
     // ==================================================================
@@ -321,7 +356,7 @@ mod tests {
             let mut agent = mock_agent();
             // assert
             assert!(agent.has_capacity());
-            agent.matches.insert(AgentId::from(TOP_CHOICE));
+            agent.pair(&AgentId::from(TOP_CHOICE));
             assert!(!agent.has_capacity());
         }
 
@@ -331,10 +366,10 @@ mod tests {
             let mut agent = mock_agent();
             // assert - not over capacity if total matches equals capacity
             agent.capacity = 1;
-            agent.matches.insert(AgentId::from(TOP_CHOICE));
+            agent.pair(&AgentId::from(TOP_CHOICE));
             assert!(!agent.is_over_capacity());
             // assert - over capacity if total matches exceeds capacity
-            agent.matches.insert(AgentId::from(LAST_CHOICE));
+            agent.pair(&AgentId::from(LAST_CHOICE));
             assert!(agent.is_over_capacity());
         }
 
@@ -350,7 +385,7 @@ mod tests {
         fn agent_has_no_offers_left() {
             // arrange - remove all offers
             let mut agent = mock_agent();
-            for _ in 0..agent.offers_left.len() {
+            for _ in 0..agent.offers_to_make.len() {
                 agent.next_offer();
             }
             // assert - does NOT have offers left
@@ -378,7 +413,7 @@ mod tests {
             agent.pair(&top_choice);
             // assert
             assert!(
-                agent.matches.contains(&top_choice), // DOES contain
+                agent.is_matched(&top_choice), // IS matched
                 "Agent's matches: {:?}",
                 agent.matches
             );
@@ -390,12 +425,12 @@ mod tests {
             let mut agent = mock_agent();
             let top_choice = AgentId::from(TOP_CHOICE);
             agent.pair(&top_choice);
-            assert!(agent.matches.contains(&top_choice));
+            assert!(agent.is_matched(&top_choice));
             // act
             agent.unpair(&top_choice);
             // assert
             assert!(
-                !agent.matches.contains(&top_choice), // does NOT contain
+                !agent.is_matched(&top_choice), // NOT matched
                 "Agent's matches: {:?}",
                 agent.matches
             );

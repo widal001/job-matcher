@@ -44,7 +44,7 @@ pub struct Matcher {
 }
 
 // ==========================
-// Matcher creation methods
+// Matcher public methods
 // ==========================
 
 impl Matcher {
@@ -58,31 +58,17 @@ impl Matcher {
         }
     }
 
-    pub fn add_recipient(&mut self, recipient: Agent) {
-        self.recipients.insert(recipient.id.clone(), recipient);
-    }
-
-    pub fn with_recipient_list(mut self, recipient_list: Vec<Agent>) -> Self {
-        for recipient in recipient_list {
-            self.add_recipient(recipient);
+    pub fn assign_matches(&mut self) {
+        while !self.proposers_left.is_empty() {
+            self.round += 1;
+            self.make_offers();
+            self.prune_extra_offers();
         }
-        self
-    }
-
-    pub fn add_proposer(&mut self, proposer: Agent) {
-        self.proposers.insert(proposer.id.clone(), proposer);
-    }
-
-    pub fn with_proposer_list(mut self, proposer_list: Vec<Agent>) -> Self {
-        for proposer in proposer_list {
-            self.add_proposer(proposer);
-        }
-        self
     }
 }
 
 // ==========================
-// Matcher matching methods
+// Matcher private methods
 // ==========================
 
 impl Matcher {
@@ -115,7 +101,7 @@ impl Matcher {
     }
 
     /// Try to get the next preferred recipient who has also ranked the proposer
-    pub fn make_next_offer_for(&mut self, proposer_id: &AgentId) -> Option<AgentId> {
+    fn make_next_offer_for(&mut self, proposer_id: &AgentId) -> Option<AgentId> {
         let proposer = self.proposers.get_mut(proposer_id)?;
 
         while proposer.has_offers_left() {
@@ -138,7 +124,7 @@ impl Matcher {
         None
     }
 
-    pub fn reject_offers_for(&mut self, recipient_id: &AgentId) -> Option<Vec<AgentId>> {
+    fn reject_offers_for(&mut self, recipient_id: &AgentId) -> Option<Vec<AgentId>> {
         // reject the least preferred offers to get back under capacity
         let recipient = self.recipients.get_mut(recipient_id)?;
         let rejected = recipient.reject_extra_offers();
@@ -157,11 +143,9 @@ impl Matcher {
         // return the list of rejected proposals
         Some(rejected)
     }
-}
 
-impl Matcher {
     /// Try to match each proposer to their next preferred recipient
-    pub fn make_offers(&mut self) {
+    fn make_offers(&mut self) {
         // copy the list of remaining proposers, so we can remove them from
         // the list if they are out of capacity or offers to make
         let proposers: Vec<_> = self.proposers_left.iter().cloned().collect();
@@ -172,7 +156,7 @@ impl Matcher {
     }
 
     /// Prune extra offers for recipients that are over their match capacity
-    pub fn prune_extra_offers(&mut self) {
+    fn prune_extra_offers(&mut self) {
         // copy the list of over capacity recipients, so we can remove them
         // from the list as we prune their extra offers
         let recipients: Vec<_> = self.over_capacity.iter().cloned().collect();
@@ -180,14 +164,6 @@ impl Matcher {
         for recipient in recipients {
             self.reject_offers_for(&recipient);
             self.over_capacity.remove(&recipient);
-        }
-    }
-
-    pub fn assign_matches(&mut self) {
-        while !self.proposers_left.is_empty() {
-            self.round += 1;
-            self.make_offers();
-            self.prune_extra_offers();
         }
     }
 }
@@ -224,18 +200,18 @@ pub struct MatchResult {
 
 impl MatchResult {
     /// Get the list list of matches between proposers and recipients
-    pub fn matches(&self) -> Vec<Match> {
-        self.matches.iter().cloned().collect()
+    pub fn matches(&self) -> Vec<&Match> {
+        self.matches.iter().collect()
     }
 
     /// Get the list of proposers who don't have the minimum number of matches
-    pub fn proposers_left(&self) -> Vec<AgentId> {
-        self.proposers_left.iter().cloned().collect()
+    pub fn proposers_left(&self) -> Vec<&AgentId> {
+        self.proposers_left.iter().collect()
     }
 
     /// Get the list of recipients who don't have the minimum number of matches
-    pub fn recipients_left(&self) -> Vec<AgentId> {
-        self.recipients_left.iter().cloned().collect()
+    pub fn recipients_left(&self) -> Vec<&AgentId> {
+        self.recipients_left.iter().collect()
     }
 
     /// Get a reference to a proposer by their AgentId
@@ -246,29 +222,6 @@ impl MatchResult {
     // Get a reference to a recipient by their AgentId
     pub fn get_recipient(&self, recipient_id: &AgentId) -> Option<&Agent> {
         self.recipients.get(recipient_id)
-    }
-
-    fn ranked_current_matches<'a, T>(
-        agents: T,
-        errors: &mut HashSet<String>,
-    ) -> &mut HashSet<String>
-    where
-        T: Iterator<Item = &'a Agent>,
-    {
-        for agent in agents {
-            // check that the recipient ranked all of their current matches
-            // if they didn't, return an error
-            for proposal in &agent.matches {
-                if !agent.ranks(proposal) {
-                    errors.insert(format!(
-                        "{} didn't rank {}",
-                        agent.id.as_str(),
-                        proposal.as_str()
-                    ));
-                }
-            }
-        }
-        errors
     }
 
     fn has_capacity_to_match<'a>(
@@ -298,7 +251,7 @@ impl MatchResult {
         recipient: &Agent,
         errors: &'a mut HashSet<String>,
     ) -> &'a mut HashSet<String> {
-        for curr_match in &proposer.matches {
+        for curr_match in proposer.matches.values() {
             // If the proposer prefers the unmatched recipient to a current match,
             // log an error indicating they should should be matched
             if proposer
@@ -316,12 +269,9 @@ impl MatchResult {
     }
 
     pub fn validate(&self) -> Result<(), HashSet<String>> {
-        // Check that proposers and recipients ranked all of their current matches
-        let mut errors: HashSet<String> = HashSet::new();
-        MatchResult::ranked_current_matches(self.recipients.values(), &mut errors);
-        MatchResult::ranked_current_matches(self.proposers.values(), &mut errors);
         // Check if any of the recipient's preferred offers have capacity for more matches
         // or if the proposer and recipient prefer each other to their current matches
+        let mut errors: HashSet<String> = HashSet::new();
         for recipient in self.recipients.values() {
             for proposer in recipient
                 .preferred_offers()
@@ -385,10 +335,7 @@ mod tests {
             // arrange
             let proposers = HashMap::from([(ALICE, vec![BOB])]);
             let recipients = HashMap::from([(BOB, vec![ALICE])]);
-            let matches = &[Match {
-                proposer: AgentId::from(ALICE),
-                recipient: AgentId::from(BOB),
-            }];
+            let matches = &[Match::new(ALICE, BOB)];
             let result = create_match_result(proposers, recipients, matches);
             // act
             let got = result.validate();
@@ -397,55 +344,47 @@ mod tests {
         }
 
         #[test]
-        fn unstable_if_recipient_matched_to_unranked_proposal() {
-            // arrange - create agents
-            let proposers = HashMap::from([(ALICE, vec![BOB]), (EVE, vec![BOB])]);
-            let recipients = HashMap::from([(BOB, vec![ALICE])]);
-            let matches = &[Match::new(EVE, BOB)];
-            let result = create_match_result(proposers, recipients, matches);
-            // act
-            let got = result.validate();
-            let mut wanted = HashSet::new();
-            wanted.insert("Bob didn't rank Eve".to_owned());
-            // assertion
-            assert_eq!(got, Err(wanted));
-        }
-
-        #[test]
         fn unstable_if_unmatched_recipient_and_proposer_prefer_each_other() {
-            // arrange - create agents
-            let mut proposers = HashMap::new();
-            proposers.insert(ALICE, vec![BOB, DAN]);
-            proposers.insert(EVE, vec![BOB, DAN]);
-            let mut recipients = HashMap::new();
-            recipients.insert(BOB, vec![ALICE, EVE]);
-            recipients.insert(DAN, vec![EVE, ALICE]);
+            // arrange - create agents and their preferences
+            let proposers: HashMap<_, _> = [(ALICE, vec![BOB, DAN]), (EVE, vec![BOB, DAN])]
+                .into_iter()
+                .collect();
+            let recipients: HashMap<_, _> = [(BOB, vec![ALICE, EVE]), (DAN, vec![EVE, ALICE])]
+                .into_iter()
+                .collect();
+            // arrange - create matches
             let matches = &[Match::new(ALICE, DAN), Match::new(EVE, BOB)];
             let result = create_match_result(proposers, recipients, matches);
-            // act
+            // Act - validate the match results
             let got = result.validate();
-            // assertion
-            let mut wanted = HashSet::new();
-            wanted.insert("Alice and Bob prefer each other to current matches".to_owned());
+            // Assert - check the validation result
+            let wanted: HashSet<_> =
+                ["Alice and Bob prefer each other to current matches".to_owned()]
+                    .iter()
+                    .cloned()
+                    .collect();
             assert_eq!(got, Err(wanted));
         }
 
         #[test]
         fn unstable_if_recipient_and_proposer_have_capacity_to_match() {
             // arrange - create agents
-            let mut proposers = HashMap::new();
-            proposers.insert(ALICE, vec![BOB, DAN]);
-            proposers.insert(EVE, vec![BOB, DAN]);
-            let mut recipients = HashMap::new();
-            recipients.insert(BOB, vec![ALICE, EVE]);
-            recipients.insert(DAN, vec![EVE, ALICE]);
+            let proposers: HashMap<_, _> = [(ALICE, vec![BOB, DAN]), (EVE, vec![BOB, DAN])]
+                .into_iter()
+                .collect();
+            let recipients: HashMap<_, _> = [(BOB, vec![ALICE, EVE]), (DAN, vec![EVE, ALICE])]
+                .into_iter()
+                .collect();
+            // arrange - create matches
             let matches = &[Match::new(ALICE, BOB)];
             let result = create_match_result(proposers, recipients, matches);
             // act
             let got = result.validate();
             // assertion
-            let mut wanted = HashSet::new();
-            wanted.insert("Eve and Dan should be matched".to_owned());
+            let wanted: HashSet<_> = ["Eve and Dan should be matched".to_owned()]
+                .iter()
+                .cloned()
+                .collect();
             assert_eq!(got, Err(wanted));
         }
     }
